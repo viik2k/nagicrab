@@ -1,9 +1,3 @@
-#![expect(
-    dead_code,
-    unused_variables,
-    reason = "phase 1 stubs, remove in phase 2"
-)]
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -22,21 +16,63 @@ impl Range {
     /// True if `value` should raise an alert under this range.
     // Range is Copy, so taking `self` by value is free and avoids a borrow.
     pub fn alerts(self, value: f64) -> bool {
-        todo!()
+        let outside = value < self.start || value > self.end;
+        if self.inside { !outside } else { outside }
     }
+}
+
+/// `Option` lets `?` bail on any bad piece; `from_str` attaches the error once.
+fn parse(s: &str) -> Option<Range> {
+    let (inside, rest) = match s.strip_prefix('@') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let (start, end) = match rest.split_once(':') {
+        Some((start, end)) => (
+            if start == "~" {
+                f64::NEG_INFINITY
+            } else {
+                finite(start)?
+            },
+            if end.is_empty() {
+                f64::INFINITY
+            } else {
+                finite(end)?
+            },
+        ),
+        None => (0.0, finite(rest)?),
+    };
+    (start <= end).then_some(Range { start, end, inside })
+}
+
+/// A number, but never inf or NaN: `~` and an empty end are the only infinities.
+fn finite(s: &str) -> Option<f64> {
+    s.parse().ok().filter(|n: &f64| n.is_finite())
 }
 
 impl FromStr for Range {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        todo!()
+        parse(s).ok_or_else(|| Error::InvalidRange(s.to_string()))
     }
 }
 
 impl fmt::Display for Range {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        if self.inside {
+            f.write_str("@")?;
+        }
+        if self.start == f64::NEG_INFINITY {
+            f.write_str("~:")?;
+        } else if self.start != 0.0 || self.end == f64::INFINITY {
+            // `0:` must keep its start, or it would print as nothing.
+            write!(f, "{}:", self.start)?;
+        }
+        if self.end != f64::INFINITY {
+            write!(f, "{}", self.end)?;
+        }
+        Ok(())
     }
 }
 
