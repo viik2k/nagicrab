@@ -5,3 +5,7 @@ edition = "2024"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+
+[profile.release]
+lto = true
+strip = true

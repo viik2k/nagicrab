@@ -1,5 +1,9 @@
 # Deferred
 
+- `-t` timeout flag: check_dummy does no I/O. Add it with the first plugin that talks to a device.
+- `-v` verbosity: there is nothing to log yet.
+- Multi-line long output (extra lines after the first): no plugin needs it yet.
+- `check_tesira_level`: blocked on a future `tesira-ttp` crate.
 - `:10` (empty start) is rejected. monitoring-plugins reads it as `0:10`; accept it if a real config uses it.
 - Empty perfdata labels (`=5`) are accepted. The spec only bans `=`; reject them when a plugin could produce one.
 - `Metric` doesn't reject NaN or inf values. Guard it when a device plugin can read one.
