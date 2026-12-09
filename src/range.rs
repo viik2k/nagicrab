@@ -46,7 +46,7 @@ fn parse(s: &str) -> Option<Range> {
 }
 
 /// A number, but never inf or NaN: `~` and an empty end are the only infinities.
-fn finite(s: &str) -> Option<f64> {
+pub(crate) fn finite(s: &str) -> Option<f64> {
     s.parse().ok().filter(|n: &f64| n.is_finite())
 }
 
