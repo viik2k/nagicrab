@@ -1,6 +1,6 @@
 # nagicrab
 
-A small Rust library for writing Nagios plugins. It parses threshold ranges, evaluates a value to a status, formats perfdata and prints the one-line plugin output. The library has no dependencies.
+A small Rust library for writing Nagios plugins. It parses threshold ranges, evaluates a value to a status, formats perfdata and prints the one-line plugin output. The library has no dependencies. clap only comes in through the default `cli` feature, which builds `check_dummy`. To use the library without it, depend on `nagicrab = { path = "…", default-features = false }`.
 
 `check_dummy` is a test plugin built on it. Its source, [src/bin/check_dummy.rs](src/bin/check_dummy.rs), is a complete example to start a new plugin from.
 
@@ -25,7 +25,7 @@ Threshold ranges use the Nagios `[@]start:end` format. Endpoints are inclusive. 
 
 ## Nagios command
 
-```
+```text
 define command {
     command_name    check_dummy
     command_line    $USER1$/check_dummy --value $ARG1$ -w $ARG2$ -c $ARG3$
