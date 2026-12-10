@@ -33,3 +33,9 @@ define command {
 ```
 
 In a service definition, `check_command check_dummy!-40!-30:-5!-50:0` passes -40 as the value, -30:-5 as the warning range and -50:0 as the critical range.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
