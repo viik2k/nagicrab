@@ -14,7 +14,12 @@ pub fn report(status: Status, summary: &str, metrics: &[Metric]) -> ExitCode {
 }
 
 /// Like [`report`], plus long output: lines after the first, e.g. one per channel.
-/// Nagios shows them in the service details. All perfdata stays on the first line.
+/// Nagios shows them in the service details.
+///
+/// The perfdata goes after the long output, in the plugin API's multi-line form:
+/// `last line | metric`, then one metric per line. Nagios gathers perfdata from both
+/// places, so graphs are the same; the first line stays short, and if a transport
+/// truncates the output (NRPE 2 stops at 1 KiB) it cuts perfdata, not the text.
 // `impl AsRef<str>` takes both `&[&str]` and `&[String]`.
 pub fn report_long(
     status: Status,
@@ -34,7 +39,8 @@ fn finish(status: Status, output: &str) -> ExitCode {
     }
 }
 
-/// `STATUS: summary | perfdata`, then the long output lines. No ` | ` without metrics.
+/// `STATUS: summary | perfdata` without long output. With it, the long output lines
+/// come next and the perfdata after them. No ` | ` without metrics.
 pub(crate) fn output(
     status: Status,
     summary: &str,
@@ -42,15 +48,23 @@ pub(crate) fn output(
     long_output: &[&str],
 ) -> String {
     let mut out = format!("{status}: {}", one_line(summary));
-    if !metrics.is_empty() {
-        let perfdata: Vec<String> = metrics.iter().map(Metric::to_string).collect();
-        out.push_str(" | ");
-        out.push_str(&perfdata.join(" "));
+    if long_output.is_empty() {
+        if !metrics.is_empty() {
+            let perfdata: Vec<String> = metrics.iter().map(Metric::to_string).collect();
+            out.push_str(" | ");
+            out.push_str(&perfdata.join(" "));
+        }
+        return out;
     }
     for line in long_output {
         // A line break here only makes another long output line, but `|` would start perfdata.
         out.push('\n');
         out.push_str(&line.replace('|', "/"));
+    }
+    // Nagios reads everything after the first `|` past line one as perfdata.
+    for (i, metric) in metrics.iter().enumerate() {
+        out.push_str(if i == 0 { " | " } else { "\n" });
+        out.push_str(&metric.to_string());
     }
     out
 }
@@ -161,14 +175,20 @@ mod tests {
     }
 
     #[test]
-    fn long_output_follows_the_perfdata() {
+    fn perfdata_follows_the_long_output() {
         let out = output(
             Status::Warning,
             "1 of 2 low",
             &metrics(),
             &["ch1 ok", "ch2 a|b"],
         );
-        assert_eq!(out, "WARNING: 1 of 2 low | a=1 b=2\nch1 ok\nch2 a/b");
+        assert_eq!(out, "WARNING: 1 of 2 low\nch1 ok\nch2 a/b | a=1\nb=2");
+    }
+
+    #[test]
+    fn long_output_without_metrics_has_no_pipe() {
+        let out = output(Status::Ok, "fine", &[], &["detail"]);
+        assert_eq!(out, "OK: fine\ndetail");
     }
 
     #[test]
