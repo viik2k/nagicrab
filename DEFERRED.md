@@ -1,6 +1,5 @@
 # Deferred
 
-- `-t` timeout flag: check_dummy does no I/O. Add it with the first plugin that talks to a device.
 - `-v` verbosity: there is nothing to log yet.
 - Multi-line long output (extra lines after the first): no plugin needs it yet.
 - `check_tesira_level`: blocked on a future `tesira-ttp` crate.

@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 mod perfdata;
 mod range;
@@ -68,6 +69,23 @@ pub fn install_panic_hook() {
         );
         std::process::exit(Status::Unknown as i32);
     }));
+}
+
+/// Backs a plugin's `-t`: after `timeout`, prints `UNKNOWN: timed out after Ns` and exits 3,
+/// whatever the plugin is blocked on. Call it once, early in `main`.
+// ponytail: a plugin that reports in the same instant the timer fires could print a second
+// line; Nagios only reads the first, but the exit code would be 3. Fine at whole-second timeouts.
+pub fn set_timeout(timeout: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(timeout);
+        let _ = writeln!(
+            std::io::stdout(),
+            "{}: timed out after {}s",
+            Status::Unknown,
+            timeout.as_secs_f64()
+        );
+        std::process::exit(Status::Unknown as i32);
+    });
 }
 
 #[cfg(test)]
