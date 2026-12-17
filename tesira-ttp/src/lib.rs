@@ -1,13 +1,26 @@
-//! A small client for the Biamp Tesira Text Protocol (TTP) over Telnet. No dependencies.
+//! A small client for the Biamp Tesira Text Protocol (TTP), over Telnet or SSH.
 //!
-//! [`Client::connect`] refuses the Telnet option negotiation and waits for the welcome
-//! banner. [`Client::command`] then sends one command at a time and returns its `+OK`
-//! reply, skipping the echo of the command and any subscription publishes.
+//! [`Connector::connect`] opens a session. Over Telnet it refuses the option
+//! negotiation; over SSH it logs in with a password. Either way it then waits for the
+//! welcome banner. [`Client::command`] sends one command at a time and returns its
+//! `+OK` reply, skipping the echo of the command and any subscription publishes.
+//!
+//! Telnet needs no dependencies. SSH is the `ssh` feature, built on russh.
 //!
 //! ```no_run
 //! # use std::time::Duration;
-//! let mut tesira = tesira_ttp::Client::connect(("192.168.1.2", 23), Duration::from_secs(10))?;
+//! use tesira_ttp::{Client, Connector};
+//!
+//! let timeout = Duration::from_secs(10);
+//! let mut tesira = Client::connect(("192.168.1.2", 23), timeout)?;
 //! let level = tesira.get_number("Room 1 Mic", "level", &[1])?;
+//!
+//! // Over SSH, logging every line to stderr.
+//! # #[cfg(feature = "ssh")]
+//! let mut tesira = Connector::new(timeout)
+//!     .ssh("default", "default")
+//!     .trace(|event| eprintln!("{event}"))
+//!     .connect(("192.168.1.2", 22))?;
 //! # Ok::<(), tesira_ttp::Error>(())
 //! ```
 
@@ -15,8 +28,11 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
+
+#[cfg(feature = "ssh")]
+mod ssh;
 
 const WELCOME: &str = "Welcome to the Tesira Text Protocol Server";
 
@@ -36,6 +52,12 @@ pub enum Error {
     Unexpected(String),
     /// A command this client won't send: a line break in it would send a second one.
     InvalidCommand(String),
+    /// SSH: the device refused the user name and password.
+    Login(String),
+    /// SSH: the device's host key, by this fingerprint, isn't the one pinned.
+    HostKey(String),
+    /// SSH: any other failure, such as no algorithm in common.
+    Ssh(String),
 }
 
 impl fmt::Display for Error {
@@ -48,6 +70,9 @@ impl fmt::Display for Error {
             Error::Failed(reply) => write!(f, "command failed: {reply}"),
             Error::Unexpected(reply) => write!(f, "unexpected reply '{reply}'"),
             Error::InvalidCommand(cmd) => write!(f, "invalid command {cmd:?}"),
+            Error::Login(user) => write!(f, "login refused for user '{user}'"),
+            Error::HostKey(found) => write!(f, "host key {found} is not the pinned one"),
+            Error::Ssh(msg) => write!(f, "ssh: {msg}"),
         }
     }
 }
@@ -71,31 +96,167 @@ impl From<io::Error> for Error {
     }
 }
 
-/// One TTP session over Telnet.
-pub struct Client {
-    stream: TcpStream,
-    telnet: Telnet,
-    /// Lines received but not yet read.
-    lines: VecDeque<String>,
+/// One step of a session, for logging with [`Connector::trace`]. `Display` gives a
+/// one-line description.
+#[derive(Debug, Clone, Copy)]
+pub enum Event<'a> {
+    /// The TCP connection is up.
+    Connected(SocketAddr),
+    /// Telnet: refused an option the device offered (`WILL`) or asked for (`DO`).
+    Refused { verb: &'static str, option: u8 },
+    /// SSH: the device's host key, as a SHA-256 fingerprint like `ssh-keygen -l` prints.
+    HostKey(&'a str),
+    /// SSH: logged in as this user.
+    LoggedIn(&'a str),
+    /// A command sent.
+    Sent(&'a str),
+    /// The line that answered the command: `+OK ...`, `-ERR ...` or another `-` reply.
+    Reply(&'a str),
+    /// Any other line: the banner, the echo of a command, a subscription publish.
+    Received(&'a str),
 }
 
-impl Client {
-    /// Connects to a Tesira's Telnet port (normally 23), refuses its option negotiation
-    /// and waits for the welcome banner. `timeout` bounds the connect and every read and
-    /// write after it; it must not be zero. Name lookup has no timeout.
-    pub fn connect(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Client, Error> {
+impl fmt::Display for Event<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Connected(addr) => write!(f, "connected to {addr}"),
+            Event::Refused { verb, option } => write!(f, "refused telnet {verb} {option}"),
+            Event::HostKey(fingerprint) => write!(f, "host key {fingerprint}"),
+            Event::LoggedIn(user) => write!(f, "logged in as {user}"),
+            Event::Sent(line) => write!(f, "> {line}"),
+            Event::Reply(line) | Event::Received(line) => write!(f, "< {line}"),
+        }
+    }
+}
+
+// Send, so a Client can move to another thread.
+type Trace = Box<dyn FnMut(Event<'_>) + Send>;
+
+fn emit(trace: &mut Option<Trace>, event: Event<'_>) {
+    if let Some(trace) = trace {
+        trace(event);
+    }
+}
+
+#[cfg(feature = "ssh")]
+struct Login {
+    user: String,
+    password: String,
+}
+
+/// Options for opening a session. Telnet unless [`ssh`](Self::ssh) is called.
+pub struct Connector {
+    timeout: Duration,
+    #[cfg(feature = "ssh")]
+    login: Option<Login>,
+    #[cfg(feature = "ssh")]
+    pin: Option<String>,
+    trace: Option<Trace>,
+}
+
+impl Connector {
+    /// `timeout` bounds the connect and every read and write after it, and must not be
+    /// zero. Name lookup has no timeout.
+    pub fn new(timeout: Duration) -> Self {
+        Connector {
+            timeout,
+            #[cfg(feature = "ssh")]
+            login: None,
+            #[cfg(feature = "ssh")]
+            pin: None,
+            trace: None,
+        }
+    }
+
+    /// Logs in over SSH (normally port 22) instead of Telnet. Without a pinned
+    /// [`fingerprint`](Self::fingerprint), any host key is accepted.
+    #[cfg(feature = "ssh")]
+    pub fn ssh(mut self, user: impl Into<String>, password: impl Into<String>) -> Self {
+        self.login = Some(Login {
+            user: user.into(),
+            password: password.into(),
+        });
+        self
+    }
+
+    /// SSH only: accepts only the host key with this SHA-256 fingerprint, written as
+    /// `ssh-keygen -l` prints it (`SHA256:...`; the prefix is optional). Anything else
+    /// fails with [`Error::HostKey`] before the password is sent.
+    #[cfg(feature = "ssh")]
+    pub fn fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        self.pin = Some(fingerprint.into());
+        self
+    }
+
+    /// Calls `trace` with each step of the session, from the connection on.
+    pub fn trace(mut self, trace: impl FnMut(Event<'_>) + Send + 'static) -> Self {
+        self.trace = Some(Box::new(trace));
+        self
+    }
+
+    /// Connects, negotiates or logs in, and waits for the welcome banner.
+    pub fn connect(self, addr: impl ToSocketAddrs) -> Result<Client, Error> {
+        let Connector {
+            timeout,
+            #[cfg(feature = "ssh")]
+            login,
+            #[cfg(feature = "ssh")]
+            pin,
+            mut trace,
+        } = self;
         let stream = connect(addr, timeout)?;
+        emit(&mut trace, Event::Connected(stream.peer_addr()?));
+        #[cfg(feature = "ssh")]
+        if let Some(login) = login {
+            let link = ssh::Link::open(stream, timeout, &login, pin.as_deref(), &mut |event| {
+                emit(&mut trace, event)
+            })?;
+            return Client::start(Link::Ssh(Box::new(link)), trace);
+        }
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         // Commands are single short lines: send each at once.
         stream.set_nodelay(true)?;
+        let telnet = Telnet::default();
+        Client::start(Link::Telnet { stream, telnet }, trace)
+    }
+}
+
+/// One TTP session.
+pub struct Client {
+    link: Link,
+    lines: Lines,
+    trace: Option<Trace>,
+}
+
+enum Link {
+    Telnet {
+        stream: TcpStream,
+        telnet: Telnet,
+    },
+    #[cfg(feature = "ssh")]
+    Ssh(Box<ssh::Link>),
+}
+
+impl Client {
+    /// Connects over Telnet (normally port 23): `Connector::new(timeout).connect(addr)`.
+    pub fn connect(addr: impl ToSocketAddrs, timeout: Duration) -> Result<Client, Error> {
+        Connector::new(timeout).connect(addr)
+    }
+
+    fn start(link: Link, trace: Option<Trace>) -> Result<Client, Error> {
         let mut client = Client {
-            stream,
-            telnet: Telnet::default(),
-            lines: VecDeque::new(),
+            link,
+            lines: Lines::default(),
+            trace,
         };
-        while !client.read_line()?.contains(WELCOME) {}
-        Ok(client)
+        loop {
+            let line = client.read_line()?;
+            emit(&mut client.trace, Event::Received(&line));
+            if line.contains(WELCOME) {
+                return Ok(client);
+            }
+        }
     }
 
     /// Sends one command and returns its `+OK` reply without the `+OK`: empty for a
@@ -105,19 +266,23 @@ impl Client {
         if command.contains(['\r', '\n']) {
             return Err(Error::InvalidCommand(command.to_string()));
         }
-        self.stream.write_all(format!("{command}\r\n").as_bytes())?;
+        self.write(format!("{command}\r\n").as_bytes())?;
+        emit(&mut self.trace, Event::Sent(command));
         loop {
             let line = self.read_line()?;
-            if let Some(reply) = line.strip_prefix("+OK") {
-                return Ok(reply.trim().to_string());
+            if !line.starts_with("+OK") && !line.starts_with('-') {
+                // The echo of the command, or a publish (`! ...`).
+                emit(&mut self.trace, Event::Received(&line));
+                continue;
             }
-            if let Some(msg) = line.strip_prefix("-ERR") {
-                return Err(Error::Rejected(msg.trim().to_string()));
-            }
-            if let Some(reply) = line.strip_prefix('-') {
-                return Err(Error::Failed(reply.to_string()));
-            }
-            // Anything else is the echo of the command or a publish (`! ...`).
+            emit(&mut self.trace, Event::Reply(&line));
+            return if let Some(reply) = line.strip_prefix("+OK") {
+                Ok(reply.trim().to_string())
+            } else if let Some(msg) = line.strip_prefix("-ERR") {
+                Err(Error::Rejected(msg.trim().to_string()))
+            } else {
+                Err(Error::Failed(line[1..].to_string()))
+            };
         }
     }
 
@@ -139,23 +304,46 @@ impl Client {
         value.parse().map_err(|_| Error::Unexpected(reply.clone()))
     }
 
-    /// The next non-blank line, answering any Telnet negotiation on the way.
+    /// The next non-blank line. Over Telnet, answers any negotiation on the way.
     fn read_line(&mut self) -> Result<String, Error> {
-        let mut buf = [0; 4096];
         loop {
-            if let Some(line) = self.lines.pop_front() {
+            if let Some(line) = self.lines.next() {
                 return Ok(line);
             }
-            let n = match self.stream.read(&mut buf) {
-                Ok(0) => return Err(Error::Closed),
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let mut refusals = Vec::new();
-            self.telnet.feed(&buf[..n], &mut self.lines, &mut refusals);
-            self.stream.write_all(&refusals)?;
+            match &mut self.link {
+                Link::Telnet { stream, telnet } => {
+                    let mut buf = [0; 4096];
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) => return Err(Error::Closed),
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e.into()),
+                    };
+                    let (mut data, mut refused) = (Vec::new(), Vec::new());
+                    telnet.feed(&buf[..n], &mut data, &mut refused);
+                    for (verb, option) in refused {
+                        stream.write_all(&refusal(verb, option))?;
+                        let verb = if verb == DO { "DO" } else { "WILL" };
+                        emit(&mut self.trace, Event::Refused { verb, option });
+                    }
+                    self.lines.push(&data);
+                }
+                #[cfg(feature = "ssh")]
+                Link::Ssh(link) => {
+                    let data = link.read()?;
+                    self.lines.push(&data);
+                }
+            }
         }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        match &mut self.link {
+            Link::Telnet { stream, .. } => stream.write_all(bytes)?,
+            #[cfg(feature = "ssh")]
+            Link::Ssh(link) => link.write(bytes)?,
+        }
+        Ok(())
     }
 }
 
@@ -191,6 +379,35 @@ pub fn quote(tag: &str) -> Cow<'_, str> {
     ))
 }
 
+/// Splits received text into lines, dropping blank ones.
+#[derive(Default)]
+struct Lines {
+    partial: Vec<u8>,
+    ready: VecDeque<String>,
+}
+
+impl Lines {
+    fn push(&mut self, data: &[u8]) {
+        for &byte in data {
+            if byte != b'\n' {
+                self.partial.push(byte);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.partial);
+            // Lines end in CR LF, and the Telnet banner comes after a NUL.
+            let line = line.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+            if !line.is_empty() {
+                self.ready.push_back(line.to_string());
+            }
+            self.partial.clear();
+        }
+    }
+
+    fn next(&mut self) -> Option<String> {
+        self.ready.pop_front()
+    }
+}
+
 const IAC: u8 = 255;
 const DONT: u8 = 254;
 const DO: u8 = 253;
@@ -199,12 +416,16 @@ const WILL: u8 = 251;
 const SB: u8 = 250;
 const SE: u8 = 240;
 
-/// Splits Telnet data into lines and refuses every option the server offers or asks for.
-/// The state lives across reads, so a sequence split between two reads still parses.
+/// The answer to an option request: WILL gets DONT, DO gets WONT.
+fn refusal(verb: u8, option: u8) -> [u8; 3] {
+    [IAC, if verb == DO { WONT } else { DONT }, option]
+}
+
+/// Strips Telnet commands from the data and collects the options to refuse. The state
+/// lives across reads, so a sequence split between two reads still parses.
 #[derive(Default)]
 struct Telnet {
     state: State,
-    line: Vec<u8>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -221,27 +442,19 @@ enum State {
 }
 
 impl Telnet {
-    fn feed(&mut self, data: &[u8], lines: &mut VecDeque<String>, refusals: &mut Vec<u8>) {
-        for &byte in data {
+    /// Appends the text in `input` to `data`, and each WILL or DO to `refused` as
+    /// (verb, option). WONT and DONT need no answer.
+    fn feed(&mut self, input: &[u8], data: &mut Vec<u8>, refused: &mut Vec<(u8, u8)>) {
+        for &byte in input {
             self.state = match (self.state, byte) {
                 (State::Data, IAC) => State::Command,
-                (State::Data, b'\n') => {
-                    let line = String::from_utf8_lossy(&self.line);
-                    // Lines end in CR LF, and the banner comes after a NUL.
-                    let line = line.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-                    if !line.is_empty() {
-                        lines.push_back(line.to_string());
-                    }
-                    self.line.clear();
-                    State::Data
-                }
                 (State::Data, _) => {
-                    self.line.push(byte);
+                    data.push(byte);
                     State::Data
                 }
                 // IAC IAC is a literal 255.
                 (State::Command, IAC) => {
-                    self.line.push(IAC);
+                    data.push(IAC);
                     State::Data
                 }
                 (State::Command, WILL..=DONT) => State::Option(byte),
@@ -249,11 +462,8 @@ impl Telnet {
                 // A two-byte command such as NOP or GA.
                 (State::Command, _) => State::Data,
                 (State::Option(verb), option) => {
-                    // WILL gets DONT, DO gets WONT. WONT and DONT need no answer.
-                    match verb {
-                        WILL => refusals.extend([IAC, DONT, option]),
-                        DO => refusals.extend([IAC, WONT, option]),
-                        _ => {}
+                    if verb == WILL || verb == DO {
+                        refused.push((verb, option));
                     }
                     State::Data
                 }
@@ -270,16 +480,25 @@ impl Telnet {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
     use std::thread;
 
-    /// Feeds `chunks` one at a time, as separate reads. Returns the lines and the refusals.
+    /// Feeds `chunks` through Telnet and Lines one at a time, as separate reads.
+    /// Returns the lines and the refusals as bytes.
     fn feed(chunks: &[&[u8]]) -> (Vec<String>, Vec<u8>) {
-        let mut telnet = Telnet::default();
-        let (mut lines, mut refusals) = (VecDeque::new(), Vec::new());
+        let (mut telnet, mut lines, mut refusals) =
+            (Telnet::default(), Lines::default(), Vec::new());
         for chunk in chunks {
-            telnet.feed(chunk, &mut lines, &mut refusals);
+            let (mut data, mut refused) = (Vec::new(), Vec::new());
+            telnet.feed(chunk, &mut data, &mut refused);
+            lines.push(&data);
+            refusals.extend(
+                refused
+                    .into_iter()
+                    .flat_map(|(verb, option)| refusal(verb, option)),
+            );
         }
-        (lines.into(), refusals)
+        (lines.ready.into(), refusals)
     }
 
     #[test]
@@ -413,5 +632,34 @@ mod tests {
             Client::connect(("127.0.0.1", silent), SECOND),
             Err(Error::TimedOut)
         ));
+    }
+
+    #[test]
+    fn trace_reports_every_step() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        let port = tesira(
+            OPENING,
+            &["! \"publishToken\":\"x\" \"value\":1\r\n+OK -1.000000"],
+        );
+        let mut tesira = Connector::new(SECOND)
+            .trace(move |event| sink.lock().unwrap().push(event.to_string()))
+            .connect(("127.0.0.1", port))
+            .unwrap();
+        tesira.get_number("Level1", "level", &[1]).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(
+            log[..],
+            [
+                format!("connected to 127.0.0.1:{port}"),
+                "refused telnet DO 24".into(),
+                "refused telnet WILL 1".into(),
+                "< Welcome to the Tesira Text Protocol Server...".into(),
+                "> Level1 get level 1".into(),
+                "< Level1 get level 1".into(),
+                "< ! \"publishToken\":\"x\" \"value\":1".into(),
+                "< +OK -1.000000".into(),
+            ]
+        );
     }
 }
