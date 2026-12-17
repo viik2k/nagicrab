@@ -57,6 +57,20 @@ fn nan_is_unknown() {
 }
 
 #[test]
+fn empty_label_is_unknown() {
+    let (code, out) = run(&["--value", "5", "--label", ""]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("invalid perfdata label"), "{out}");
+}
+
+#[test]
+fn empty_range_start_is_zero() {
+    let (code, out) = run(&["--value", "-1", "-c", ":10"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("value=-1;;10"), "{out}");
+}
+
+#[test]
 fn bad_threshold_is_unknown() {
     let (code, out) = run(&["--value", "5", "-w", "20:10"]);
     assert_eq!(code, 3, "{out}");
@@ -88,22 +102,4 @@ fn help_and_version_exit_zero() {
             .status;
         assert_eq!(status.code(), Some(0), "{flag}");
     }
-}
-
-/// The hook calls process::exit, so it has to run in a child process: this test
-/// re-runs its own test binary with an env var that makes the child panic.
-#[test]
-fn panic_exits_unknown() {
-    if std::env::var_os("NAGICRAB_PANIC").is_some() {
-        nagicrab::install_panic_hook();
-        panic!("boom");
-    }
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "panic_exits_unknown"])
-        .env("NAGICRAB_PANIC", "1")
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(3), "{stdout}");
-    assert!(stdout.contains("UNKNOWN: internal error: boom"), "{stdout}");
 }

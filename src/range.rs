@@ -29,10 +29,11 @@ fn parse(s: &str) -> Option<Range> {
     };
     let (start, end) = match rest.split_once(':') {
         Some((start, end)) => (
-            if start == "~" {
-                f64::NEG_INFINITY
-            } else {
-                finite(start)?
+            match start {
+                "~" => f64::NEG_INFINITY,
+                // monitoring-plugins reads `:10` as `0:10`.
+                "" => 0.0,
+                _ => finite(start)?,
             },
             if end.is_empty() {
                 f64::INFINITY
@@ -121,6 +122,13 @@ mod tests {
     }
 
     #[test]
+    fn empty_start_means_zero() {
+        row(":10", [ALERT, OK, OK, ALERT, ALERT]);
+        row("@:10", [OK, ALERT, ALERT, OK, OK]);
+        row(":", [ALERT, OK, OK, OK, OK]);
+    }
+
+    #[test]
     fn rejects_start_after_end() {
         rejects("20:10");
     }
@@ -161,6 +169,8 @@ mod tests {
             ("~:10", "~:10"),
             ("@10:20", "@10:20"),
             ("-30:-5", "-30:-5"),
+            (":10", "10"),
+            (":", "0:"),
         ] {
             let range: Range = input.parse().unwrap();
             assert_eq!(range.to_string(), want, "{input}");
