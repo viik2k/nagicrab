@@ -4,6 +4,9 @@ use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+#[path = "../tesira-ttp/tests/fake_ssh/mod.rs"]
+mod fake_ssh;
+
 /// A fake Tesira on a free port. Like pre-5.1 firmware, it holds the banner until every
 /// option it opens with is refused. Then it echoes one command and sends `reply`.
 /// The handle returns the command it received.
@@ -175,13 +178,124 @@ fn missing_instance_is_unknown() {
     assert!(out.contains("--instance"), "{out}");
 }
 
-#[test]
-fn verbose_logs_to_stderr_only() {
+/// Runs the plugin against a fake Tesira with `args` and returns its stderr.
+fn stderr(args: &[&str]) -> String {
     let (port, _) = tesira("+OK \"value\":-40.000000");
-    let out = output(&port, &["-i", "Level1", "-v"]);
+    let out = output(&port, args);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.starts_with("OK: Level1 is -40dB | "), "{stdout}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn quiet_without_v() {
+    assert_eq!(stderr(&["-i", "Level1"]), "");
+}
+
+#[test]
+fn v_logs_the_steps() {
+    let log = stderr(&["-i", "Level1", "-v"]);
+    assert!(log.contains("connecting to 127.0.0.1:"), "{log}");
+    assert!(log.contains("over telnet"), "{log}");
+    assert!(log.contains("level is -40"), "{log}");
+    assert!(!log.contains("> Level1"), "{log}");
+}
+
+#[test]
+fn vv_adds_settings_command_and_reply() {
+    let log = stderr(&["-i", "Level1", "-vv", "-w", "-50:"]);
+    assert!(
+        log.contains(
+            "instance \"Level1\" channel 1, warning -50:, critical none, timeout 10:CRITICAL"
+        ),
+        "{log}"
+    );
+    assert!(log.contains("> Level1 get level 1\n"), "{log}");
+    assert!(log.contains("< +OK \"value\":-40.000000\n"), "{log}");
+    assert!(!log.contains("refused telnet"), "{log}");
+    assert!(!log.contains("Welcome"), "{log}");
+}
+
+#[test]
+fn vvv_adds_every_line_and_option() {
+    let log = stderr(&["-i", "Level1", "-vvv"]);
+    assert!(log.contains("connected to 127.0.0.1:"), "{log}");
+    assert!(log.contains("refused telnet DO 24\n"), "{log}");
+    assert!(log.contains("refused telnet WILL 1\n"), "{log}");
+    assert!(
+        log.contains("< Welcome to the Tesira Text Protocol Server..."),
+        "{log}"
+    );
+    // The echo of the command, besides the reply.
+    assert_eq!(log.matches("< Level1 get level 1\n").count(), 1, "{log}");
+}
+
+#[test]
+fn ssh_with_pinned_key() {
+    let port = fake_ssh::tesira(&["+OK \"value\":-12.500000"]).to_string();
+    let args = [
+        "--ssh",
+        "-i",
+        "Room 1 Mic",
+        "--fingerprint",
+        fake_ssh::FINGERPRINT,
+        "-vv",
+    ];
+    let out = output(&port, &args);
     let stdout = String::from_utf8(out.stdout).unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(stdout, "OK: Level1 is -40dB | Level1=-40dB\n");
-    assert!(stderr.contains("connecting to 127.0.0.1:"), "{stderr}");
-    assert!(stderr.contains("level is -40"), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert_eq!(stdout, "OK: Room 1 Mic is -12.5dB | 'Room 1 Mic'=-12.5dB\n");
+    assert!(stderr.contains("over ssh"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("host key {}\n", fake_ssh::FINGERPRINT)),
+        "{stderr}"
+    );
+    assert!(stderr.contains("logged in as default"), "{stderr}");
+}
+
+#[test]
+fn ssh_unpinned_key_is_shown_at_vv() {
+    let port = fake_ssh::tesira(&["+OK \"value\":0.000000"]).to_string();
+    let out = output(&port, &["--ssh", "-i", "Level1", "-vv"]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let hint = format!("pin it with --fingerprint {}", fake_ssh::FINGERPRINT);
+    assert!(stderr.contains(&hint), "{stderr}");
+}
+
+#[test]
+fn ssh_wrong_password_is_unknown() {
+    let port = fake_ssh::tesira(&[]).to_string();
+    let (code, out) = run(&port, &["--ssh", "--password", "nope", "-i", "Level1"]);
+    assert_eq!(code, 3, "{out}");
+    assert_eq!(
+        out,
+        "UNKNOWN: 127.0.0.1: login refused for user 'default'\n"
+    );
+}
+
+#[test]
+fn ssh_other_host_key_is_critical() {
+    let port = fake_ssh::tesira(&[]).to_string();
+    let pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let (code, out) = run(&port, &["--ssh", "--fingerprint", pin, "-i", "Level1"]);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(
+        out,
+        format!(
+            "CRITICAL: 127.0.0.1: host key {} is not the pinned one\n",
+            fake_ssh::FINGERPRINT
+        )
+    );
+}
+
+#[test]
+fn ssh_options_need_ssh() {
+    for option in ["--user", "--password", "--fingerprint"] {
+        let (code, out) = run(&closed_port(), &["-i", "Level1", option, "x"]);
+        assert_eq!(code, 3, "{option}: {out}");
+        assert!(out.contains("--ssh"), "{option}: {out}");
+    }
 }

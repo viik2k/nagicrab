@@ -1,3 +1,4 @@
+use std::fmt;
 use std::process::{self, ExitCode};
 use std::str::FromStr;
 use std::thread;
@@ -46,6 +47,13 @@ impl Timeout {
 
     fn message(self) -> String {
         format!("timed out after {}s", self.seconds)
+    }
+}
+
+/// The `SECONDS:STATE` form it was parsed from, e.g. `10:CRITICAL`.
+impl fmt::Display for Timeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.seconds, self.status)
     }
 }
 
@@ -112,6 +120,12 @@ mod tests {
         }
         assert_eq!(timeout("5:ok").status, Status::Ok);
         assert_eq!(timeout("5:Warning").status, Status::Warning);
+    }
+
+    #[test]
+    fn display_round_trips() {
+        assert_eq!(timeout("10").to_string(), "10:CRITICAL");
+        assert_eq!(timeout(&timeout("5:3").to_string()), timeout("5:unknown"));
     }
 
     #[test]
