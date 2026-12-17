@@ -115,6 +115,7 @@ name = "nagicrab"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "tesira-ttp",
 ]
 
 [[package]]
@@ -157,6 +158,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "tesira-ttp"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"

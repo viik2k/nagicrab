@@ -1,0 +1,8 @@
+[package]
+name = "tesira-ttp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A small client for the Biamp Tesira Text Protocol over Telnet"
+
+[dependencies]

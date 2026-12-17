@@ -4,14 +4,21 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[workspace]
+members = ["tesira-ttp"]
+# So plain `cargo test` covers the Tesira client too.
+default-members = [".", "tesira-ttp"]
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"], optional = true }
+tesira-ttp = { path = "tesira-ttp", optional = true }
 
 [features]
-# On by default so `cargo build` and `cargo test` cover check_dummy.
-# Library users who don't want clap: `default-features = false`.
-default = ["cli"]
+# On by default so `cargo build` and `cargo test` cover the plugins.
+# Library users who want no dependencies: `default-features = false`.
+default = ["cli", "tesira"]
 cli = ["dep:clap"]
+tesira = ["cli", "dep:tesira-ttp"]
 
 [[bin]]
 name = "check_dummy"
@@ -20,6 +27,14 @@ required-features = ["cli"]
 [[test]]
 name = "check_dummy"
 required-features = ["cli"]
+
+[[bin]]
+name = "check_tesira_level"
+required-features = ["tesira"]
+
+[[test]]
+name = "check_tesira_level"
+required-features = ["tesira"]
 
 [profile.release]
 lto = true
