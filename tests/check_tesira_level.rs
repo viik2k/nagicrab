@@ -4,6 +4,7 @@ use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+#[cfg(feature = "ssh")]
 #[path = "../tesira-ttp/tests/fake_ssh/mod.rs"]
 mod fake_ssh;
 
@@ -231,71 +232,85 @@ fn vvv_adds_every_line_and_option() {
     assert_eq!(log.matches("< Level1 get level 1\n").count(), 1, "{log}");
 }
 
+#[cfg(not(feature = "ssh"))]
 #[test]
-fn ssh_with_pinned_key() {
-    let port = fake_ssh::tesira(&["+OK \"value\":-12.500000"]).to_string();
-    let args = [
-        "--ssh",
-        "-i",
-        "Room 1 Mic",
-        "--fingerprint",
-        fake_ssh::FINGERPRINT,
-        "-vv",
-    ];
-    let out = output(&port, &args);
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
-    assert_eq!(stdout, "OK: Room 1 Mic is -12.5dB | 'Room 1 Mic'=-12.5dB\n");
-    assert!(stderr.contains("over ssh"), "{stderr}");
-    assert!(
-        stderr.contains(&format!("host key {}\n", fake_ssh::FINGERPRINT)),
-        "{stderr}"
-    );
-    assert!(stderr.contains("logged in as default"), "{stderr}");
-}
-
-#[test]
-fn ssh_unpinned_key_is_shown_at_vv() {
-    let port = fake_ssh::tesira(&["+OK \"value\":0.000000"]).to_string();
-    let out = output(&port, &["--ssh", "-i", "Level1", "-vv"]);
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(out.status.code(), Some(0), "{stderr}");
-    let hint = format!("pin it with --fingerprint {}", fake_ssh::FINGERPRINT);
-    assert!(stderr.contains(&hint), "{stderr}");
-}
-
-#[test]
-fn ssh_wrong_password_is_unknown() {
-    let port = fake_ssh::tesira(&[]).to_string();
-    let (code, out) = run(&port, &["--ssh", "--password", "nope", "-i", "Level1"]);
+fn ssh_needs_the_feature() {
+    let (code, out) = run(&closed_port(), &["--ssh", "-i", "Level1"]);
     assert_eq!(code, 3, "{out}");
-    assert_eq!(
-        out,
-        "UNKNOWN: 127.0.0.1: login refused for user 'default'\n"
-    );
+    assert!(out.contains("unexpected argument '--ssh'"), "{out}");
 }
 
-#[test]
-fn ssh_other_host_key_is_critical() {
-    let port = fake_ssh::tesira(&[]).to_string();
-    let pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let (code, out) = run(&port, &["--ssh", "--fingerprint", pin, "-i", "Level1"]);
-    assert_eq!(code, 2, "{out}");
-    assert_eq!(
-        out,
-        format!(
-            "CRITICAL: 127.0.0.1: host key {} is not the pinned one\n",
-            fake_ssh::FINGERPRINT
-        )
-    );
-}
+/// Over SSH, against the fake from tesira-ttp's tests.
+#[cfg(feature = "ssh")]
+mod ssh {
+    use super::*;
 
-#[test]
-fn ssh_options_need_ssh() {
-    for option in ["--user", "--password", "--fingerprint"] {
-        let (code, out) = run(&closed_port(), &["-i", "Level1", option, "x"]);
-        assert_eq!(code, 3, "{option}: {out}");
-        assert!(out.contains("--ssh"), "{option}: {out}");
+    #[test]
+    fn ssh_with_pinned_key() {
+        let port = fake_ssh::tesira(&["+OK \"value\":-12.500000"]).to_string();
+        let args = [
+            "--ssh",
+            "-i",
+            "Room 1 Mic",
+            "--fingerprint",
+            fake_ssh::FINGERPRINT,
+            "-vv",
+        ];
+        let out = output(&port, &args);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+        assert_eq!(stdout, "OK: Room 1 Mic is -12.5dB | 'Room 1 Mic'=-12.5dB\n");
+        assert!(stderr.contains("over ssh"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("host key {}\n", fake_ssh::FINGERPRINT)),
+            "{stderr}"
+        );
+        assert!(stderr.contains("logged in as default"), "{stderr}");
+    }
+
+    #[test]
+    fn ssh_unpinned_key_is_shown_at_vv() {
+        let port = fake_ssh::tesira(&["+OK \"value\":0.000000"]).to_string();
+        let out = output(&port, &["--ssh", "-i", "Level1", "-vv"]);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{stderr}");
+        let hint = format!("pin it with --fingerprint {}", fake_ssh::FINGERPRINT);
+        assert!(stderr.contains(&hint), "{stderr}");
+    }
+
+    #[test]
+    fn ssh_wrong_password_is_unknown() {
+        let port = fake_ssh::tesira(&[]).to_string();
+        let (code, out) = run(&port, &["--ssh", "--password", "nope", "-i", "Level1"]);
+        assert_eq!(code, 3, "{out}");
+        assert_eq!(
+            out,
+            "UNKNOWN: 127.0.0.1: login refused for user 'default'\n"
+        );
+    }
+
+    #[test]
+    fn ssh_other_host_key_is_critical() {
+        let port = fake_ssh::tesira(&[]).to_string();
+        let pin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let (code, out) = run(&port, &["--ssh", "--fingerprint", pin, "-i", "Level1"]);
+        assert_eq!(code, 2, "{out}");
+        assert_eq!(
+            out,
+            format!(
+                "CRITICAL: 127.0.0.1: host key {} is not the pinned one\n",
+                fake_ssh::FINGERPRINT
+            )
+        );
+    }
+
+    #[test]
+    fn ssh_options_need_ssh() {
+        for option in ["--user", "--password", "--fingerprint"] {
+            let (code, out) = run(&closed_port(), &["-i", "Level1", option, "x"]);
+            assert_eq!(code, 3, "{option}: {out}");
+            assert!(out.contains("--ssh"), "{option}: {out}");
+        }
     }
 }

@@ -13,10 +13,7 @@ ssh = ["dep:russh", "dep:tokio"]
 russh = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
-[dev-dependencies]
-russh = { workspace = true }
-tokio = { workspace = true }
-
+# Uses russh and tokio through the optional dependencies, so it needs the feature.
 [[test]]
 name = "ssh"
 required-features = ["ssh"]

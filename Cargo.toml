@@ -19,18 +19,20 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"], optional = true }
 tesira-ttp = { path = "tesira-ttp", optional = true }
+# Only for the fake SSH Tesira in tests/check_tesira_level.rs: optional dependencies
+# rather than dev-dependencies, so a build without `ssh` never compiles them.
+russh = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [features]
 # On by default so `cargo build` and `cargo test` cover the plugins.
 # Library users who want no dependencies: `default-features = false`.
 default = ["cli", "tesira"]
 cli = ["dep:clap"]
-tesira = ["cli", "dep:tesira-ttp", "tesira-ttp/ssh"]
-
-[dev-dependencies]
-# For the fake SSH Tesira in tests/check_tesira_level.rs.
-russh = { workspace = true }
-tokio = { workspace = true }
+tesira = ["cli", "dep:tesira-ttp"]
+# check_tesira_level over SSH. Off by default: it brings in russh, and ring's C needs a
+# musl C compiler for the static build.
+ssh = ["tesira", "tesira-ttp/ssh", "dep:russh", "dep:tokio"]
 
 [[bin]]
 name = "check_dummy"

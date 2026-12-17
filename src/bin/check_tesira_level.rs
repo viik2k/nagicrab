@@ -1,4 +1,5 @@
-//! Checks a level on a Biamp Tesira over the Tesira Text Protocol, by Telnet or SSH.
+//! Checks a level on a Biamp Tesira over the Tesira Text Protocol, by Telnet, or by SSH
+//! in a build with the `ssh` feature.
 
 use std::process::ExitCode;
 
@@ -13,19 +14,23 @@ struct Args {
     /// Tesira hostname or IP address
     #[arg(short = 'H', long)]
     host: String,
-    /// Port [default: 23, or 22 with --ssh]
+    /// Port [default: 23 for Telnet, 22 for SSH]
     #[arg(short, long)]
     port: Option<u16>,
     /// Connect over SSH instead of Telnet
+    #[cfg(feature = "ssh")]
     #[arg(long)]
     ssh: bool,
     /// SSH user
+    #[cfg(feature = "ssh")]
     #[arg(long, default_value = "default", requires = "ssh")]
     user: String,
     /// SSH password. Visible in process listings: keep it in a $USERn$ macro
+    #[cfg(feature = "ssh")]
     #[arg(long, default_value = "default", requires = "ssh")]
     password: String,
     /// The only SSH host key to accept, as `ssh-keygen -l` prints it: SHA256:...
+    #[cfg(feature = "ssh")]
     #[arg(long, value_name = "SHA256", requires = "ssh")]
     fingerprint: Option<String>,
     /// Instance tag of the block, e.g. "Room 1 Mic"
@@ -76,11 +81,7 @@ fn main() -> ExitCode {
 }
 
 fn read_level(args: &Args) -> Result<f64, Error> {
-    let (transport, port) = if args.ssh {
-        ("ssh", 22)
-    } else {
-        ("telnet", 23)
-    };
+    let (connector, transport, port) = connector(args);
     let port = args.port.unwrap_or(port);
     let range = |r: Option<Range>| r.map_or("none".to_string(), |r| r.to_string());
     verbose!(
@@ -93,15 +94,6 @@ fn read_level(args: &Args) -> Result<f64, Error> {
         args.timeout
     );
     verbose!(1, "connecting to {}:{port} over {transport}", args.host);
-    let pinned = args.fingerprint.is_some();
-    let mut connector =
-        Connector::new(args.timeout.duration()).trace(move |event| trace(event, pinned));
-    if args.ssh {
-        connector = connector.ssh(&args.user, &args.password);
-        if let Some(fingerprint) = &args.fingerprint {
-            connector = connector.fingerprint(fingerprint);
-        }
-    }
     let mut tesira = connector.connect((args.host.as_str(), port))?;
     verbose!(
         1,
@@ -112,6 +104,24 @@ fn read_level(args: &Args) -> Result<f64, Error> {
     let value = tesira.get_number(&args.instance, "level", &[args.channel])?;
     verbose!(1, "level is {value}");
     Ok(value)
+}
+
+/// The Telnet connector, or with --ssh the SSH one, with the transport's name and
+/// default port.
+fn connector(args: &Args) -> (Connector, &'static str, u16) {
+    let connector = Connector::new(args.timeout.duration());
+    #[cfg(feature = "ssh")]
+    if args.ssh {
+        let pinned = args.fingerprint.is_some();
+        let mut connector = connector
+            .ssh(&args.user, &args.password)
+            .trace(move |event| trace(event, pinned));
+        if let Some(fingerprint) = &args.fingerprint {
+            connector = connector.fingerprint(fingerprint);
+        }
+        return (connector, "ssh", 22);
+    }
+    (connector.trace(|event| trace(event, false)), "telnet", 23)
 }
 
 /// -vv shows the SSH host key, the login, the command and its reply; -vvv every line

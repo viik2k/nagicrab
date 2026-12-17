@@ -1,6 +1,6 @@
 # nagicrab
 
-A small Rust library for writing Nagios plugins. It parses threshold ranges, evaluates a value to a status, formats perfdata and prints the plugin output. A timeout, `-v` logging and a panic hook keep a plugin's output and exit code honest when things go wrong. The library has no dependencies. clap, and russh for the Tesira plugin's SSH, only come in through the default features, which build the plugins. To use the library without them, depend on `nagicrab = { path = "…", default-features = false }`.
+A small Rust library for writing Nagios plugins. It parses threshold ranges, evaluates a value to a status, formats perfdata and prints the plugin output. A timeout, `-v` logging and a panic hook keep a plugin's output and exit code honest when things go wrong. The library has no dependencies. clap only comes in through the default features, which build the plugins. To use the library without them, depend on `nagicrab = { path = "…", default-features = false }`.
 
 The repository is a Cargo workspace:
 
@@ -17,7 +17,13 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 This produces static binaries in `target/x86_64-unknown-linux-musl/release/`. They have no runtime dependencies, so you can copy them straight to the Nagios host. To get the target, run `rustup target add x86_64-unknown-linux-musl` once.
 
-The SSH crypto (ring) compiles some C, so the musl build also needs a musl C compiler: `sudo apt install musl-tools` on Debian or Ubuntu. Without it the build stops in ring's build script, looking for `x86_64-linux-musl-gcc`.
+`check_tesira_level` speaks Telnet only unless you build it with SSH:
+
+```sh
+cargo build --release --target x86_64-unknown-linux-musl --features ssh
+```
+
+The `ssh` feature brings in russh, which takes the binary from about 1 MB to 3.4 MB. Its crypto (ring) compiles some C, so this build also needs a musl C compiler: `sudo apt install musl-tools` on Debian or Ubuntu. Without it the build stops in ring's build script, looking for `x86_64-linux-musl-gcc`.
 
 ## Usage
 
@@ -39,7 +45,7 @@ OK: Room 1 Mic is -40dB | 'Room 1 Mic'=-40dB;-50:-5;-60:0
 
 It sends `"Room 1 Mic" get level 1`, so it works with any block that has a level: a level control's fader, an audio meter, an input. `--channel` picks the channel (0 for a ganged block) and `--label` the perfdata label (default: the instance tag).
 
-It uses Telnet on port 23 by default. `--ssh` switches to SSH on port 22, logging in with `--user` and `--password` (both default to the factory `default`). `-p` overrides either port.
+It uses Telnet on port 23. In a build with the `ssh` feature, `--ssh` switches to SSH on port 22, logging in with `--user` and `--password` (both default to the factory `default`). `-p` overrides either port.
 
 ```console
 $ check_tesira_level -H 10.20.1.50 --ssh --fingerprint SHA256:CT8xzLlW... -i "Room 1 Mic" -w -50:-5
