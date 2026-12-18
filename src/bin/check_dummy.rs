@@ -2,11 +2,10 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
 use nagicrab::{Metric, Range, Status};
 
 /// Check a value given on the command line against warning and critical ranges.
-#[derive(Parser)]
+#[derive(clap::Parser)]
 #[command(name = "check_dummy", version)]
 struct Args {
     /// Value to check
@@ -28,21 +27,8 @@ struct Args {
 
 fn main() -> ExitCode {
     nagicrab::install_panic_hook();
-    let args = match Args::try_parse() {
-        Ok(args) => args,
-        // clap reports --help and --version as errors that print to stdout and exit 0.
-        Err(e) if !e.use_stderr() => e.exit(),
-        // Any other clap error would exit 2, which Nagios reads as CRITICAL.
-        Err(e) => {
-            // Bound to a variable: `paragraph` borrows from it, so it must stay alive.
-            let rendered = e.to_string();
-            // First paragraph only (no usage or tips), folded onto one line.
-            let paragraph = rendered.split("\n\n").next().unwrap_or_default();
-            let summary: Vec<&str> = paragraph.lines().map(str::trim).collect();
-            let summary = summary.join(" ");
-            return nagicrab::report(Status::Unknown, summary.trim_start_matches("error: "), &[]);
-        }
-    };
+    // A usage error prints UNKNOWN and exits 3; clap alone would exit 2, CRITICAL.
+    let args: Args = nagicrab::parse_args();
     run(args).unwrap_or_else(|e| nagicrab::report(Status::Unknown, &e.to_string(), &[]))
 }
 

@@ -1,0 +1,19 @@
+[package]
+name = "tesira-ttp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A small client for the Biamp Tesira Text Protocol over Telnet or SSH"
+
+[features]
+# Off by default, so Telnet alone needs no dependencies.
+ssh = ["dep:russh", "dep:tokio"]
+
+[dependencies]
+russh = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+# Uses russh and tokio through the optional dependencies, so it needs the feature.
+[[test]]
+name = "ssh"
+required-features = ["ssh"]

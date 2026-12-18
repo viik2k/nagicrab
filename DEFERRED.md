@@ -1,10 +1,3 @@
 # Deferred
 
-- `-t` timeout flag: check_dummy does no I/O. Add it with the first plugin that talks to a device.
-- `-v` verbosity: there is nothing to log yet.
-- Multi-line long output (extra lines after the first): no plugin needs it yet.
-- `check_tesira_level`: blocked on a future `tesira-ttp` crate.
-- `:10` (empty start) is rejected. monitoring-plugins reads it as `0:10`; accept it if a real config uses it.
-- Empty perfdata labels (`=5`) are accepted. The spec only bans `=`; reject them when a plugin could produce one.
-- `Metric` doesn't reject NaN or inf values. Guard it when a device plugin can read one.
-- `|` and newlines in summaries, labels or panic messages aren't escaped, so Nagios would split on them. Escape them once a plugin puts device-supplied text there.
+- `tesira-ttp` is checked against tesira-mock-server (Telnet as pre-5.1 firmware does it, SSH through asyncssh), not against a real unit. Check it on one, including 5.1 or later firmware and SSH.
